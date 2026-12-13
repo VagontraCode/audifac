@@ -3,13 +3,11 @@ package com.gtongfa.audifac.dsp
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.util.concurrent.Executors
 
 /**
  * Dart ⇄ DSP bridge.
@@ -29,32 +27,14 @@ class DspChannel(private val context: Context) : MethodChannel.MethodCallHandler
     }
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Decoding for loudness is heavy: one low-priority thread (playback runs at
-    // audio priority). 9, not BACKGROUND (10): that would also confine it to
-    // the background cgroup's little cores and make scans several times slower.
-    private val loudnessExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE)
-            r.run()
-        }, "AudifacLoudness")
-    }
-
-    // Waveforms on their own thread, so the playing song's doesn't wait for a
-    // library scan.
-    private val waveformExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE)
-            r.run()
-        }, "AudifacWaveform")
-    }
-
-    // Soirée analysis: its own thread, behind nothing else.
-    private val rhythmExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE)
-            r.run()
-        }, "AudifacRhythm")
-    }
+    // Decoding for analysis is heavy. All of it (waveforms, loudness, soirée
+    // rhythm) shares one low-priority thread, so it never takes more than one
+    // core from playback and its DSP (resampler, convolution…), one song at a
+    // time and by priority: the playing song's waveform goes before a library
+    // scan, which goes before soirée analysis. 9, not BACKGROUND (10): that
+    // would also confine it to the background cgroup's little cores and make
+    // scans several times slower.
+    private val analysis = AnalysisQueue()
 
     fun register(messenger: BinaryMessenger) {
         channel = MethodChannel(messenger, "audifac/dsp")
@@ -145,7 +125,7 @@ class DspChannel(private val context: Context) : MethodChannel.MethodCallHandler
                 val startMs = call.argument<Number>("startMs")?.toLong() ?: 0L
                 val endMs = call.argument<Number>("endMs")?.toLong()
                 val durationMs = call.argument<Number>("durationMs")?.toLong() ?: 0L
-                waveformExecutor.execute {
+                analysis.run(AnalysisQueue.WAVEFORM) {
                     val started = System.nanoTime()
                     val levels = try {
                         Waveform.of(context, location, startMs, endMs, durationMs)
@@ -159,37 +139,36 @@ class DspChannel(private val context: Context) : MethodChannel.MethodCallHandler
             "analyseRhythm" -> {
                 @Suppress("UNCHECKED_CAST")
                 val items = call.argument<List<Map<String, Any?>>>("items") ?: emptyList()
-                rhythmExecutor.execute {
-                    val out = items.map { item ->
-                        val location = item["location"] as? String ?: return@map null
-                        val started = System.nanoTime()
-                        try {
-                            RhythmAnalyser.of(
-                                context,
-                                location,
-                                (item["startMs"] as? Number)?.toLong() ?: 0L,
-                                (item["durationMs"] as? Number)?.toLong() ?: 0L,
-                            )?.also { r ->
-                                Log.d("AudifacDsp", "rhythm: ${location.substringAfterLast('/')} bpm=${r.bpm} conf=${"%.2f".format(r.confidence)} groove=${r.groove} bass=${r.bassPunch} energy=${r.energy} dance=${r.danceability} in ${(System.nanoTime() - started) / 1_000_000} ms")
-                            }?.toMap()
-                        } catch (e: Exception) {
-                            null
-                        }
+                // One job per song, so a waveform asked for meanwhile goes between.
+                analysis.each(AnalysisQueue.RHYTHM, items, { out -> mainHandler.post { result.success(out) } }) { item ->
+                    val location = item["location"] as? String ?: return@each null
+                    val started = System.nanoTime()
+                    try {
+                        RhythmAnalyser.of(
+                            context,
+                            location,
+                            (item["startMs"] as? Number)?.toLong() ?: 0L,
+                            (item["durationMs"] as? Number)?.toLong() ?: 0L,
+                        )?.also { r ->
+                            Log.d("AudifacDsp", "rhythm: ${location.substringAfterLast('/')} bpm=${r.bpm} conf=${"%.2f".format(r.confidence)} groove=${r.groove} bass=${r.bassPunch} energy=${r.energy} dance=${r.danceability} in ${(System.nanoTime() - started) / 1_000_000} ms")
+                        }?.toMap()
+                    } catch (e: Exception) {
+                        null
                     }
-                    mainHandler.post { result.success(out) }
                 }
             }
             "analyseLoudness" -> {
                 val locations = call.argument<List<String>>("locations") ?: emptyList()
-                loudnessExecutor.execute {
-                    val scanner = LoudnessScanner(context)
-                    val out = try {
-                        locations.map(scanner::analyse)
+                // Durations (ms) of whole-file songs: the same decoding also
+                // makes their seek-bar waveform (0 / missing: none).
+                val durations = call.argument<List<Number>>("durationsMs").orEmpty()
+                val scanner = LoudnessScanner(context)
+                analysis.each(AnalysisQueue.LOUDNESS, locations.indices.toList(), { out -> mainHandler.post { result.success(out) } }) { i ->
+                    try {
+                        scanner.analyse(locations[i], durations.getOrNull(i)?.toLong() ?: 0L)
                     } catch (e: Exception) {
-                        mainHandler.post { result.error("loudness_failed", e.message, null) }
-                        return@execute
+                        mapOf("location" to locations[i], "ok" to false)
                     }
-                    mainHandler.post { result.success(out) }
                 }
             }
             else -> result.notImplemented()

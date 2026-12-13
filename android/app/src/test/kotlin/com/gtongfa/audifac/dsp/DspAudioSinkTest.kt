@@ -28,6 +28,7 @@ class DspAudioSinkTest {
         val encodings = ArrayList<Int>() // each configure's PCM encoding
         val rates = ArrayList<Int>() // each configure's sample rate
         var positionUs = 0L // playback position the "AudioTrack" reports
+        var discontinuities = 0 // handleDiscontinuity calls
 
         /** Frames the "AudioTrack" buffers; when full it refuses, and a little time passes (decoding outruns playback). */
         var capacity = Int.MAX_VALUE
@@ -63,6 +64,10 @@ class DspAudioSinkTest {
                     }
                     b.position(b.limit())
                     true
+                }
+                "handleDiscontinuity" -> {
+                    discontinuities++
+                    null
                 }
                 "isEnded" -> true
                 "hasPendingData" -> false
@@ -237,6 +242,40 @@ class DspAudioSinkTest {
         val mixStart = r.pts.first { it.first >= 20_000 - fade }
         assertEquals(20_000 - fade, mixStart.first)
         assertEquals(bStart, mixStart.second)
+        // That jump is announced, so the AudioTrack sink resyncs without an error.
+        assertEquals(1, r.discontinuities)
+    }
+
+    @Test
+    fun songsOfDifferentRatesStillCrossfade() {
+        Crossfade.seconds = 0.1
+        val r = Recorder()
+        r.capacity = 2000
+        val sink = DspAudioSink(r.sink)
+        val at48k = format(uri = "a").buildUpon().setSampleRate(48_000).build()
+        sink.configure(at48k, 0, null)
+        val b = ByteBuffer.allocate(20_000 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(20_000) { b.putShort(16384).putShort(16384) }
+        b.flip()
+        while (b.hasRemaining()) sink.handleBuffer(b, 0, 1)
+        // B at 44.1 kHz is converted to 48 kHz and blended, the AudioTrack kept.
+        sink.configure(format(uri = "b"), 0, null)
+        feed(sink, 20_000, 20_000 * 1_000_000L / 48_000, value = 8192)
+        playToEnd(sink)
+        assertEquals(listOf(48_000), r.rates.distinct())
+        assertTrue("a blend of both songs", r.left.any { it > 0.3f && it < 0.45f })
+    }
+
+    @Test
+    fun gaplessSongsNeedNoDiscontinuity() {
+        val r = Recorder()
+        val sink = DspAudioSink(r.sink)
+        sink.configure(format(uri = "a"), 0, null)
+        feed(sink, 10_000, 0, value = 1000)
+        sink.configure(format(uri = "b"), 0, null)
+        feed(sink, 10_000, 10_000 * 1_000_000L / rate, value = 1000)
+        sink.playToEndOfStream()
+        assertEquals(0, r.discontinuities)
     }
 
     @Test
@@ -302,6 +341,26 @@ class DspAudioSinkTest {
         playToEnd(sink)
         val quieter = 0.25f * 10.0.pow(-6.0 / 20).toFloat()
         assertEquals(quieter, r.left.last(), 2e-3f)
+    }
+
+    @Test
+    fun aCrossfadeOfLoudSongsIsLimitedNotClipped() {
+        Crossfade.seconds = 0.1
+        val r = Recorder()
+        r.capacity = 2000
+        val sink = DspAudioSink(r.sink)
+        sink.configure(format(uri = "a"), 0, null)
+        feed(sink, 20_000, 0, value = 29491) // 0.9
+        sink.configure(format(uri = "b"), 0, null)
+        feed(sink, 60_000, 20_000 * 1_000_000L / rate, value = 29491)
+        playToEnd(sink)
+        // Halfway the sum would be about 1.27: the limiter (EQ off) keeps it
+        // under its ceiling instead of a hard clip at 1.0.
+        assertTrue("peak ${r.left.maxOf { abs(it) }}", r.left.all { abs(it) <= 0.99f })
+        // Away from the fade the songs play untouched (once the limiter has
+        // released, ~80 ms, after its 300 ms hold).
+        assertEquals(0.9f, r.left[1000], 1e-4f)
+        assertEquals(0.9f, r.left.last(), 1e-4f)
     }
 
     @Test

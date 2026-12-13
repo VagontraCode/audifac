@@ -2097,6 +2097,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bitPerfectOn => 'Bypassed — bit-perfect to the USB DAC';
 
   @override
+  String bitPerfectPaused(Object reason) {
+    return 'Paused: $reason';
+  }
+
+  @override
+  String get bitPerfectByCrossfade => 'crossfade is on';
+
+  @override
+  String get bitPerfectByVolume => 'volume matching changes the level';
+
+  @override
+  String get bitPerfectByEq => 'the EQ is on';
+
+  @override
+  String get bitPerfectBySpeed => 'the speed is changed';
+
+  @override
+  String get bitPerfectByResampler => 'the HQ resampler is on';
+
+  @override
+  String get bitPerfectByDownmix => 'surround is folded to stereo';
+
+  @override
+  String bitPerfectByDevice(Object detail) {
+    return 'not available ($detail)';
+  }
+
+  @override
   String get hqResampler => 'High-quality resampling';
 
   @override

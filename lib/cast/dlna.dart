@@ -198,11 +198,40 @@ class DlnaSession implements CastSession {
   }
 
   @override
+  Future<double?> getVolume() async {
+    final rc = target.renderingControl;
+    if (rc == null) return null;
+    try {
+      final xml = await _soap(rc, 'RenderingControl', 'GetVolume', {'InstanceID': '0', 'Channel': 'Master'});
+      final v = int.tryParse(Dlna.tag(xml, 'CurrentVolume') ?? '');
+      return v == null ? null : (v / 100).clamp(0, 1).toDouble();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// UPnP's gapless hand-over; optional, many renderers refuse it.
+  @override
+  Future<bool> preloadNext(CastMedia? media) async {
+    try {
+      await _av('SetNextAVTransportURI', {
+        'NextURI': media?.url ?? '',
+        'NextURIMetaData': media == null ? '' : Dlna.didl(media),
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<CastStatus> status() async {
     final info = await _av('GetTransportInfo');
     final state = Dlna.tag(info, 'CurrentTransportState') ?? '';
     final pos = await _av('GetPositionInfo');
+    final track = Dlna.tag(pos, 'TrackURI');
     return CastStatus(
+      url: track == null || track.isEmpty ? null : Dlna.unescape(track),
       playback: switch (state) {
         'PLAYING' => CastPlayback.playing,
         'PAUSED_PLAYBACK' => CastPlayback.paused,

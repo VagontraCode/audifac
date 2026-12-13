@@ -130,3 +130,20 @@ class QueueShuffleOrder extends ShuffleOrder {
   @override
   void clear() => indices.clear();
 }
+
+/// How to turn the upcoming items [current] into [wanted] (both by id) with
+/// the least change: keep [keepStart] items at the front and [keepEnd] at
+/// the back, replace what lies between.
+({int keepStart, int keepEnd}) upcomingEdit(List<String> current, List<String> wanted) {
+  var start = 0;
+  while (start < current.length && start < wanted.length && current[start] == wanted[start]) {
+    start++;
+  }
+  var end = 0;
+  while (end < current.length - start &&
+      end < wanted.length - start &&
+      current[current.length - 1 - end] == wanted[wanted.length - 1 - end]) {
+    end++;
+  }
+  return (keepStart: start, keepEnd: end);
+}

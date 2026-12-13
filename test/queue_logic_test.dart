@@ -88,4 +88,41 @@ void main() {
       expect(o.indices, [1, 0, 2]);
     });
   });
+
+  group('upcomingEdit', () {
+    // Applies the edit like replaceUpcoming does.
+    List<String> apply(List<String> current, List<String> wanted) {
+      final e = upcomingEdit(current, wanted);
+      return [
+        ...current.take(e.keepStart),
+        ...wanted.sublist(e.keepStart, wanted.length - e.keepEnd),
+        ...current.sublist(current.length - e.keepEnd),
+      ];
+    }
+
+    test('a song spread in the middle: one insertion, the next song kept', () {
+      final e = upcomingEdit(['a', 'b', 'c', 'd'], ['a', 'b', 'g', 'c', 'd']);
+      expect(e, (keepStart: 2, keepEnd: 2));
+    });
+
+    test('a reshaped tail keeps the songs that stay at the front', () {
+      expect(upcomingEdit(['a', 'b', 'c'], ['a', 'x', 'y', 'z']), (keepStart: 1, keepEnd: 0));
+    });
+
+    test('nothing changes, everything changes, empty sides', () {
+      expect(upcomingEdit(['a', 'b'], ['a', 'b']), (keepStart: 2, keepEnd: 0));
+      expect(upcomingEdit(['a', 'b'], ['x']), (keepStart: 0, keepEnd: 0));
+      expect(upcomingEdit([], ['x']), (keepStart: 0, keepEnd: 0));
+      expect(upcomingEdit(['a'], []), (keepStart: 0, keepEnd: 0));
+    });
+
+    test('repeated songs never make the kept parts overlap', () {
+      final r = Random(3);
+      for (var i = 0; i < 500; i++) {
+        final current = [for (var j = 0; j < r.nextInt(6); j++) '${r.nextInt(3)}'];
+        final wanted = [for (var j = 0; j < r.nextInt(6); j++) '${r.nextInt(3)}'];
+        expect(apply(current, wanted), wanted, reason: '$current → $wanted');
+      }
+    });
+  });
 }

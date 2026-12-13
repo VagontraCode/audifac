@@ -2136,6 +2136,35 @@ class AppLocalizationsFr extends AppLocalizations {
   String get bitPerfectOn => 'Contourné — bit-perfect vers le DAC USB';
 
   @override
+  String bitPerfectPaused(Object reason) {
+    return 'En pause : $reason';
+  }
+
+  @override
+  String get bitPerfectByCrossfade => 'le fondu enchaîné est activé';
+
+  @override
+  String get bitPerfectByVolume => 'l\'égalisation du volume change le niveau';
+
+  @override
+  String get bitPerfectByEq => 'l\'égaliseur est activé';
+
+  @override
+  String get bitPerfectBySpeed => 'la vitesse est modifiée';
+
+  @override
+  String get bitPerfectByResampler =>
+      'le rééchantillonnage haute qualité est activé';
+
+  @override
+  String get bitPerfectByDownmix => 'le son surround est replié en stéréo';
+
+  @override
+  String bitPerfectByDevice(Object detail) {
+    return 'indisponible ($detail)';
+  }
+
+  @override
   String get hqResampler => 'Rééchantillonnage haute qualité';
 
   @override

@@ -18,7 +18,8 @@ import java.util.concurrent.TimeUnit
  */
 class LoudnessScanner(private val context: Context) {
 
-    fun analyse(location: String): Map<String, Any?> {
+    /** [durationMs] > 0: the song is the whole file, and its seek-bar waveform is made from the same decoding. */
+    fun analyse(location: String, durationMs: Long = 0): Map<String, Any?> {
         val out = HashMap<String, Any?>()
         out["location"] = location
         val tags = try {
@@ -28,7 +29,7 @@ class LoudnessScanner(private val context: Context) {
         }
         // Decoded even when tagged: dynamic range and spectrum need the audio.
         val measured = try {
-            measure(location)
+            measure(location, durationMs)
         } catch (e: Exception) {
             Log.w(TAG, "loudness scan failed for $location: $e")
             null
@@ -40,6 +41,7 @@ class LoudnessScanner(private val context: Context) {
                 out["brickwall"] = wall
             }
             out["sampleRate"] = m.sampleRate
+            m.waveform?.let { out["waveform"] = it }
         }
         if (tags != null) {
             out.putAll(tags.toMap())
@@ -70,6 +72,7 @@ class LoudnessScanner(private val context: Context) {
         val dr: Int?,
         val cutoff: Pair<Int, Boolean>?,
         val sampleRate: Int,
+        val waveform: ByteArray?,
     )
 
     private fun uriOf(location: String): Uri =
@@ -92,7 +95,8 @@ class LoudnessScanner(private val context: Context) {
     }
 
     /** Loudness, peak, dynamics and spectrum of the first audio track, or null if it can't be decoded / is silent. */
-    private fun measure(location: String): Measurement? {
+    private fun measure(location: String, durationMs: Long): Measurement? {
+        val wave = if (durationMs > 0) Waveform(durationMs * 1000) else null
         var meter: LoudnessMeter? = null
         var dynamics: DynamicsMeter? = null
         var sampleRate = 0
@@ -102,17 +106,20 @@ class LoudnessScanner(private val context: Context) {
                 meter = LoudnessMeter(rate, channels)
                 dynamics = DynamicsMeter(rate, channels)
                 sampleRate = rate
+                wave?.format(rate, channels)
             }
 
             override fun samples(samples: FloatArray, frames: Int) {
                 meter!!.add(samples, frames)
                 dynamics!!.add(samples, frames)
+                wave?.add(samples, frames)
             }
         })
         if (!decoded) return null
         val m = meter ?: return null
         val lufs = m.integratedLufs() ?: return null
-        return Measurement(lufs, m.peak, dynamics?.dr(), dynamics?.cutoff(), sampleRate)
+        val levels = wave?.takeIf { it.frame > 0 }?.levels()
+        return Measurement(lufs, m.peak, dynamics?.dr(), dynamics?.cutoff(), sampleRate, levels)
     }
 
     companion object {

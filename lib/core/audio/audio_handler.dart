@@ -25,6 +25,23 @@ Future<AudifacAudioHandler> initAudioHandler() {
   );
 }
 
+/// Playback somewhere else (a TV / speaker) that the handler hands its
+/// controls to while it's active.
+abstract class RemotePlayback {
+  bool get playing;
+  Duration get position;
+  AudioProcessingState get processingState;
+  Future<void> play();
+  Future<void> pause();
+  Future<void> seek(Duration position);
+  Future<void> skipToNext();
+  Future<void> skipToPrevious();
+  Future<void> skipToIndex(int index);
+
+  /// 0–1 on top of the device's own volume (a fade, 1 = untouched).
+  Future<void> setFade(double volume);
+}
+
 /// The single source of truth for playback.
 ///
 /// The UI, the media notification, the lock screen and headset/Bluetooth
@@ -41,7 +58,26 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   var _shuffleOrder = QueueShuffleOrder();
 
   Stream<Duration> get positionStream => _player.positionStream;
-  Duration get position => _player.position;
+  /// Where playback is: on the TV while casting.
+  Duration get position => _remote?.position ?? _player.position;
+
+  /// Playback on a TV / speaker (casting): the controls, the notification,
+  /// headset buttons and the sleep timer act on it instead of the phone.
+  RemotePlayback? _remote;
+
+  /// True while casting.
+  bool get isRemote => _remote != null;
+
+  /// Hands playback to [remote] (null: back to the phone). Pause the phone first.
+  void attachRemote(RemotePlayback? remote) {
+    _remote = remote;
+    _broadcastState();
+  }
+
+  /// The remote's state changed (its controller polls it).
+  void remoteChanged() {
+    if (_remote != null) _broadcastState();
+  }
 
   /// Current item's length, when known.
   Duration? get duration => _player.duration;
@@ -56,7 +92,11 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   double get speed => _player.speed;
 
   /// Player volume (0–1), used for fades; the DSP gain is separate.
-  Future<void> setVolume(double volume) => _player.setVolume(volume.clamp(0, 1).toDouble());
+  Future<void> setVolume(double volume) {
+    final v = volume.clamp(0, 1).toDouble();
+    // Casting: a fade on top of the TV's own volume (sleep timer).
+    return _remote?.setFade(v) ?? _player.setVolume(v);
+  }
 
   double get volume => _player.volume;
 
@@ -160,16 +200,25 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   }
 
   /// Replaces everything after the current track with [songs] (a soirée
-  /// reshaped live). The current track plays on untouched.
+  /// reshaped live, a guest's song spread in). The current track plays on
+  /// untouched.
+  ///
+  /// Only what changed is swapped: the songs that stay the same at the start
+  /// and end of what's coming are kept. Above all the next song, which the
+  /// player may already be reading near the end of this one (gapless or a
+  /// crossfade): removing it would reset the audio and cut this song's end.
   Future<void> replaceUpcoming(List<Song> songs) async {
     final items = queue.value;
     final current = _player.currentIndex;
     if (current == null || items.isEmpty) return playSongs(songs);
-    if (current + 1 < items.length) await _player.removeAudioSourceRange(current + 1, items.length);
-    final kept = items.sublist(0, current + 1);
-    final added = songs.map(_toMediaItem).toList();
-    await _player.addAudioSources([for (final item in added) _source(item)]);
-    queue.add([...kept, ...added]);
+    final wanted = songs.map(_toMediaItem).toList();
+    final edit = upcomingEdit(items.sublist(current + 1).map((i) => i.id).toList(), wanted.map((i) => i.id).toList());
+    final from = current + 1 + edit.keepStart;
+    final removeEnd = items.length - edit.keepEnd;
+    if (from < removeEnd) await _player.removeAudioSourceRange(from, removeEnd);
+    final inserted = wanted.sublist(edit.keepStart, wanted.length - edit.keepEnd);
+    if (inserted.isNotEmpty) await _player.insertAudioSources(from, [for (final item in inserted) _source(item)]);
+    queue.add([...items.sublist(0, from), ...inserted, ...items.sublist(removeEnd)]);
   }
 
   /// Moves a queue item; [to] is the index after removal (as given by
@@ -182,7 +231,7 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
     queue.add(moveItem(items, from, target));
   }
 
-  Future<void> togglePlayPause() => _player.playing ? pause() : play();
+  Future<void> togglePlayPause() => (_remote?.playing ?? _player.playing) ? pause() : play();
 
   Future<void> toggleShuffle() => setShuffleMode(
         _player.shuffleModeEnabled ? AudioServiceShuffleMode.none : AudioServiceShuffleMode.all,
@@ -195,10 +244,10 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   // BaseAudioHandler overrides (also triggered by notification & headset)
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() => _remote?.play() ?? _player.play();
 
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() => _remote?.pause() ?? _player.pause();
 
   @override
   Future<void> stop() async {
@@ -207,14 +256,15 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) => _remote?.seek(position) ?? _player.seek(position);
 
   @override
-  Future<void> skipToNext() => _player.seekToNext();
+  Future<void> skipToNext() => _remote?.skipToNext() ?? _player.seekToNext();
 
   /// Restarts the current track if more than 3 s in, like most players.
   @override
   Future<void> skipToPrevious() async {
+    if (_remote case final remote?) return remote.skipToPrevious();
     if (_player.position > const Duration(seconds: 3) || !_player.hasPrevious) {
       await _player.seek(Duration.zero);
     } else {
@@ -232,6 +282,7 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   @override
   Future<void> skipToQueueItem(int index) async {
     if (index < 0 || index >= queue.value.length) return;
+    if (_remote case final remote?) return remote.skipToIndex(index);
     await _player.seek(Duration.zero, index: index);
     if (!_player.playing) unawaited(_player.play());
   }
@@ -550,7 +601,10 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   }
 
   void _broadcastState() {
-    final playing = _player.playing;
+    final remote = _remote;
+    // Casting: the TV's state. "Playing" also keeps the media service in the
+    // foreground, so Android doesn't freeze the app that feeds the TV.
+    final playing = remote?.playing ?? _player.playing;
     playbackState.add(
       playbackState.value.copyWith(
         controls: [
@@ -567,15 +621,16 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
           MediaAction.setRepeatMode,
         },
         androidCompactActionIndices: const [0, 1, 2],
-        processingState: switch (_player.processingState) {
-          ProcessingState.idle => AudioProcessingState.idle,
-          ProcessingState.loading => AudioProcessingState.loading,
-          ProcessingState.buffering => AudioProcessingState.buffering,
-          ProcessingState.ready => AudioProcessingState.ready,
-          ProcessingState.completed => AudioProcessingState.completed,
-        },
+        processingState: remote?.processingState ??
+            switch (_player.processingState) {
+              ProcessingState.idle => AudioProcessingState.idle,
+              ProcessingState.loading => AudioProcessingState.loading,
+              ProcessingState.buffering => AudioProcessingState.buffering,
+              ProcessingState.ready => AudioProcessingState.ready,
+              ProcessingState.completed => AudioProcessingState.completed,
+            },
         playing: playing,
-        updatePosition: _player.position,
+        updatePosition: remote?.position ?? _player.position,
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
         queueIndex: _player.currentIndex,

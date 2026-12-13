@@ -143,11 +143,15 @@ class DspChannel {
   Future<void> setCrossfade(int seconds, Map<String, int> albums) =>
       _invoke('setCrossfade', {'seconds': seconds, 'albums': albums});
 
-  /// Tags or an R128 measurement for each location (slow for untagged files:
-  /// they are decoded).
-  Future<List<Map<dynamic, dynamic>>> analyseLoudness(List<String> locations) async {
+  /// Tags or an R128 measurement for each location (every file is decoded,
+  /// for dynamics and spectrum). Given a song's duration ([durationsMs], 0 for
+  /// none), the same decoding also makes its seek-bar waveform (`waveform`).
+  Future<List<Map<dynamic, dynamic>>> analyseLoudness(List<String> locations, {List<int>? durationsMs}) async {
     try {
-      final raw = await _channel.invokeListMethod<Map<dynamic, dynamic>>('analyseLoudness', {'locations': locations});
+      final raw = await _channel.invokeListMethod<Map<dynamic, dynamic>>('analyseLoudness', {
+        'locations': locations,
+        'durationsMs': ?durationsMs,
+      });
       return raw ?? const [];
     } on MissingPluginException {
       return const [];

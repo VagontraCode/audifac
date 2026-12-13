@@ -3488,6 +3488,54 @@ abstract class AppLocalizations {
   /// **'Bypassed — bit-perfect to the USB DAC'**
   String get bitPerfectOn;
 
+  /// No description provided for @bitPerfectPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused: {reason}'**
+  String bitPerfectPaused(Object reason);
+
+  /// No description provided for @bitPerfectByCrossfade.
+  ///
+  /// In en, this message translates to:
+  /// **'crossfade is on'**
+  String get bitPerfectByCrossfade;
+
+  /// No description provided for @bitPerfectByVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'volume matching changes the level'**
+  String get bitPerfectByVolume;
+
+  /// No description provided for @bitPerfectByEq.
+  ///
+  /// In en, this message translates to:
+  /// **'the EQ is on'**
+  String get bitPerfectByEq;
+
+  /// No description provided for @bitPerfectBySpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'the speed is changed'**
+  String get bitPerfectBySpeed;
+
+  /// No description provided for @bitPerfectByResampler.
+  ///
+  /// In en, this message translates to:
+  /// **'the HQ resampler is on'**
+  String get bitPerfectByResampler;
+
+  /// No description provided for @bitPerfectByDownmix.
+  ///
+  /// In en, this message translates to:
+  /// **'surround is folded to stereo'**
+  String get bitPerfectByDownmix;
+
+  /// No description provided for @bitPerfectByDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'not available ({detail})'**
+  String bitPerfectByDevice(Object detail);
+
   /// No description provided for @hqResampler.
   ///
   /// In en, this message translates to:

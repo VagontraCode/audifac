@@ -208,6 +208,13 @@ object SignalPath {
     @Volatile var gainDb = 0.0
     @Volatile var bitPerfect = false
 
+    /**
+     * Bit-perfect is wanted but off for the current track, because of:
+     * crossfade, volume (matching), eq, speed, resampler, downmix, or device
+     * (the system or DAC refused: see BitPerfect.reason). Null otherwise.
+     */
+    @Volatile var bitPerfectBlocker: String? = null
+
     /** Rate our resampler converts to (0: not resampling). */
     @Volatile var resampledTo = 0
 
@@ -254,6 +261,8 @@ object SignalPath {
         "gainDb" to gainDb,
         "crossfade" to Crossfade.seconds,
         "bitPerfect" to bitPerfect,
+        "bitPerfectBlocker" to bitPerfectBlocker,
+        "bitPerfectReason" to BitPerfect.reason,
         "resampledTo" to resampledTo,
         "outputRate" to outputRate,
         "peakDb" to peakDb,

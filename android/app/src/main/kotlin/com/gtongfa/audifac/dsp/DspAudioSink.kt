@@ -66,6 +66,16 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
     private var mixer: FadeMixer? = null
     private var fadeArmed = false
 
+    /**
+     * Held frames (from the front) that contain a crossfade, plus a short
+     * release: the limiter stays on for them even with the EQ off, as the
+     * mix of two songs can pass full scale.
+     */
+    private var limitFrames = 0L
+
+    /** Where the audio last handed to the delegate ends (µs), to spot jumps. */
+    private var lastOutputEndUs = C.TIME_UNSET
+
     /** A format change: the held audio must play out before the delegate is reconfigured. */
     private var pendingDelegateFormat: Format? = null
 
@@ -151,7 +161,11 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
             delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
             return
         }
+        // With a crossfade on, a song of another rate is converted to the rate
+        // already playing: songs can only be mixed at one rate, and otherwise
+        // the AudioTrack would be rebuilt between them (no blend, a gap).
         val target = Resampling.targetRate()
+            ?: outRate.takeIf { Crossfade.seconds > 0 && active && it > 0 }
         val newOutRate = if (target != null && target != inputFormat.sampleRate && Resampler.supports(inputFormat.sampleRate, target)) {
             target
         } else {
@@ -199,9 +213,18 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
 
         // Bit-perfect USB: when our processing would change nothing, the
         // decoder's PCM goes straight on and the mixer is set to leave it alone.
-        val untouched = Crossfade.seconds <= 0 && outRate == rate && channels == inChannels &&
-            processor?.isGainPassThrough() == true && effectsFor(rate, channels).isEffectsPassThrough() &&
-            playbackParameters == PlaybackParameters.DEFAULT
+        // What keeps the audio from passing untouched (shown when bit-perfect is wanted).
+        val blocker = when {
+            Crossfade.seconds > 0 -> "crossfade"
+            processor?.isGainPassThrough() != true -> "volume"
+            !effectsFor(rate, channels).isEffectsPassThrough() -> "eq"
+            playbackParameters != PlaybackParameters.DEFAULT -> "speed"
+            outRate != rate -> "resampler"
+            channels != inChannels -> "downmix"
+            else -> null
+        }
+        val untouched = blocker == null
+        SignalPath.bitPerfectBlocker = if (BitPerfect.enabled) blocker else null
         if (BitPerfect.enabled && untouched && BitPerfect.prepare(rate, channels, encoding)) {
             SignalPath.bitPerfect = true
             SignalPath.resampledTo = 0
@@ -212,7 +235,9 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
             return
         }
         SignalPath.bitPerfect = false
-        if (BitPerfect.active) BitPerfect.release(if (untouched) "not available" else "processing is on")
+        // Untouched but refused: the device's reason (no USB DAC, rate…).
+        if (BitPerfect.enabled && untouched) SignalPath.bitPerfectBlocker = "device"
+        if (BitPerfect.active) BitPerfect.release(blocker ?: "not available")
 
         SignalPath.resampledTo = if (outRate != rate) outRate else 0
         val floatFormat = inputFormat.buildUpon()
@@ -329,12 +354,20 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
             val n = h.runLength(maxOf(1, h.rate / CHUNKS_PER_SECOND))
             if (n <= 0) return true
             outputPts = h.frontPts()
+            // A new run (a crossfade starts on the next song's clock): told to
+            // the delegate, which resyncs instead of reporting an error.
+            if (lastOutputEndUs != C.TIME_UNSET && abs(outputPts - lastOutputEndUs) > MAX_CONTINUOUS_GAP_US) {
+                delegate.handleDiscontinuity()
+            }
+            lastOutputEndUs = outputPts + n * 1_000_000L / h.rate
             if (chunk.size < n * channels) chunk = FloatArray(n * channels)
             h.copyOut(chunk, 0, n)
             h.drop(n)
+            val mixed = limitFrames > 0
+            if (mixed) limitFrames -= n
             // EQ here, after the crossfade reserve: changes are heard at once.
             effects?.let { p ->
-                p.forceLimiter = inChannels != channels
+                p.forceLimiter = inChannels != channels || mixed
                 val processing = !p.isEffectsPassThrough()
                 SignalPath.processing = processing || !p.isGainPassThrough()
                 if (processing) {
@@ -428,11 +461,14 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
             mixer = FadeMixer(h.takeAll(), channels)
             Log.i(TAG, "crossfade into ${trackFormat?.let { SourceUri.of(it) }}")
         }
+        val mixing = mixer != null && outFrames > 0
         mixer?.let { m ->
             m.mix(out, 0, outFrames)
             if (m.done) mixer = null
         }
         h.append(out, outFrames, outPts)
+        // Everything held now is mixed audio or follows it: limited until played.
+        if (mixing) limitFrames = h.frames + (outRate * LIMIT_RELEASE_S).toLong()
     }
 
     /** The resampler's last frames (the filter's delay) go to the held audio; it starts over. */
@@ -532,6 +568,8 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
         output.clear().limit(0)
         mixer = null
         fadeArmed = false
+        limitFrames = 0
+        lastOutputEndUs = C.TIME_UNSET
         pendingDelegateFormat?.let { format ->
             // Nothing left to play out: switch now.
             effects = processor
@@ -556,6 +594,8 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
         output.clear().limit(0)
         mixer = null
         fadeArmed = false
+        limitFrames = 0
+        lastOutputEndUs = C.TIME_UNSET
         pendingDelegateFormat = null
         delegateFormat = null
         delegate.reset()
@@ -572,6 +612,12 @@ class DspAudioSink(private val delegate: AudioSink) : ForwardingAudioSink(delega
 
         /** Larger jumps between input timestamps and the resampler's count are followed. */
         private const val MAX_RESAMPLE_DRIFT_US = 20_000L
+
+        /** Gaps between output buffers' timestamps beyond this are discontinuities (as HeldAudio's runs). */
+        private const val MAX_CONTINUOUS_GAP_US = 1000L
+
+        /** The limiter stays on this long after a crossfade (its release). */
+        private const val LIMIT_RELEASE_S = 0.3
 
         /** How early in a song a newly measured gain may still be applied. */
         private const val NEW_GAIN_WINDOW_S = 0.3

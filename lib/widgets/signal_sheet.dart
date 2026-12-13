@@ -245,6 +245,16 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
     final crossfade = (p?['crossfade'] as num?)?.toDouble() ?? 0;
     final processing = p?['processing'] == true;
     final bitPerfect = p?['bitPerfect'] == true;
+    final blockedBy = switch (p?['bitPerfectBlocker'] as String?) {
+      'crossfade' => l10n.bitPerfectByCrossfade,
+      'volume' => l10n.bitPerfectByVolume,
+      'eq' => l10n.bitPerfectByEq,
+      'speed' => l10n.bitPerfectBySpeed,
+      'resampler' => l10n.bitPerfectByResampler,
+      'downmix' => l10n.bitPerfectByDownmix,
+      'device' => l10n.bitPerfectByDevice(p?['bitPerfectReason'] as String? ?? '—'),
+      _ => null,
+    };
     final resampledTo = (p?['resampledTo'] as num?)?.toInt() ?? 0;
     // The rate that reaches Android's mixer.
     final reaching = resampledTo > 0 ? resampledTo : rate;
@@ -349,6 +359,8 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
             : l10n.resampled(khz(reaching), khz(mixer)),
         good: bitPerfect || (mixer != null && mixer == reaching),
       ),
+      // Wanted but not happening: say what stops it.
+      if (!bitPerfect && blockedBy != null) _Step(title: l10n.bitPerfect, value: l10n.bitPerfectPaused(blockedBy), good: false),
       if (outputKind == 'bluetooth') _Step(title: l10n.bluetoothLink, value: l10n.bluetoothReencodes, good: false),
       _Step(
         title: l10n.output,

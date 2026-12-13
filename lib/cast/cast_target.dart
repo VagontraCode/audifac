@@ -6,7 +6,7 @@ enum CastKind { chromecast, dlna }
 enum CastPlayback { idle, loading, playing, paused, finished }
 
 class CastStatus {
-  const CastStatus({this.playback = CastPlayback.idle, this.position = Duration.zero, this.duration, this.volume});
+  const CastStatus({this.playback = CastPlayback.idle, this.position = Duration.zero, this.duration, this.volume, this.url});
 
   final CastPlayback playback;
   final Duration position;
@@ -14,6 +14,10 @@ class CastStatus {
 
   /// 0–1, when the device reports it.
   final double? volume;
+
+  /// The file the device is playing, when it says (tells when it has moved
+  /// on to the song queued with [CastSession.preloadNext]).
+  final String? url;
 }
 
 /// A song as sent to a renderer.
@@ -35,6 +39,14 @@ abstract class CastSession {
   Future<void> pause();
   Future<void> seek(Duration position);
   Future<void> setVolume(double volume);
+
+  /// The device's volume (0–1), null when it can't tell.
+  Future<double?> getVolume();
+
+  /// Queues [media] to play right after the current song, replacing what was
+  /// queued (null: nothing next), so the device goes on without a gap.
+  /// False when the device can't: the controller then loads each song.
+  Future<bool> preloadNext(CastMedia? media);
 
   /// Current state (polled by the controller about once a second).
   Future<CastStatus> status();

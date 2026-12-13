@@ -141,8 +141,12 @@ class _AppShellState extends ConsumerState<AppShell> {
     ref.listen(dspSyncProvider, (_, _) {});
     // Volume matching settings and per-song gains for the queue.
     ref.listen(volumeSyncProvider, (_, _) {});
+    // The current and next few songs are measured first.
+    ref.listen(loudnessPriorityProvider, (_, _) {});
     // Crossfade and album-aware shuffle.
     ref.listen(playbackOptionsSyncProvider, (_, _) {});
+    // Bit-perfect, resampler, downmix.
+    ref.listen(dspOptionsSyncProvider, (_, _) {});
     // Soirée analysis of new songs (once switched on).
     ref.listen(soireeAnalysisControllerProvider, (_, _) {});
     // Soirées teach which songs fill the floor.

@@ -21,6 +21,8 @@ object Crossfade {
     /** Fade between the files [from] and [to]? */
     fun between(from: String?, to: String?): Boolean {
         if (seconds <= 0.0) return false
+        // The same file again (repeat one, CUE tracks of one file): it plays on.
+        if (from != null && from == to) return false
         val a = from?.let { albums[it] }
         val b = to?.let { albums[it] }
         return !(a != null && a == b)
@@ -140,8 +142,9 @@ class FadeMixer(private val fadeOut: FloatArray, private val channels: Int) {
             val di = (from + f) * channels
             val si = pos * channels
             for (c in 0 until channels) {
-                val v = dst[di + c] * gin + fadeOut[si + c] * gout
-                dst[di + c] = v.coerceIn(-1f, 1f)
+                // Not clipped: the sum can pass full scale (two loud masters
+                // reach ~1.41 halfway); the sink's limiter handles it after the EQ.
+                dst[di + c] = dst[di + c] * gin + fadeOut[si + c] * gout
             }
             f++
             pos++

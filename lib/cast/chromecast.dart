@@ -165,6 +165,13 @@ class ChromecastSession implements CastSession {
   Map<String, dynamic>? _lastMedia;
   double? _volume;
 
+  /// The file of each queue item the receiver knows (its status names items
+  /// by id and leaves the media out once known).
+  final _itemUrls = <int, String>{};
+
+  /// Items queued after the current one by [preloadNext].
+  var _nextItems = <int>[];
+
   Future<void> _start() async {
     _socket.listen(_onData, onError: (_) => _fail(), onDone: _fail);
     _send('receiver-0', _connection, {'type': 'CONNECT'});
@@ -246,13 +253,7 @@ class ChromecastSession implements CastSession {
     await _request(_transportId!, _media, {'type': type, 'mediaSessionId': session, ...extra});
   }
 
-  @override
-  Future<void> load(CastMedia m) async {
-    final answer = await _request(_transportId!, _media, {
-      'type': 'LOAD',
-      'autoplay': true,
-      'currentTime': 0,
-      'media': {
+  static Map<String, Object?> _mediaInfo(CastMedia m) => {
         'contentId': m.url,
         'contentType': m.mime,
         'streamType': 'BUFFERED',
@@ -263,10 +264,71 @@ class ChromecastSession implements CastSession {
           'albumName': ?m.album,
         },
         if (m.duration != null) 'duration': m.duration!.inMilliseconds / 1000,
-      },
+      };
+
+  static int? _currentItem(Map<String, dynamic>? answer) {
+    final list = (answer?['status'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    return list.isEmpty ? null : (list.first['currentItemId'] as num?)?.toInt();
+  }
+
+  @override
+  Future<void> load(CastMedia m) async {
+    final answer = await _request(_transportId!, _media, {
+      'type': 'LOAD',
+      'autoplay': true,
+      'currentTime': 0,
+      'media': _mediaInfo(m),
     });
     if (answer['type'] == 'LOAD_FAILED' || answer['type'] == 'INVALID_REQUEST') {
       throw SocketException('The Cast device could not play this file (${answer['type']})');
+    }
+    // A LOAD starts a new queue of one item.
+    _itemUrls.clear();
+    _nextItems = [];
+    if (_currentItem(answer) case final id?) _itemUrls[id] = m.url;
+  }
+
+  @override
+  Future<bool> preloadNext(CastMedia? media) async {
+    final session = _mediaSessionId;
+    if (session == null || _transportId == null) return false;
+    try {
+      if (_nextItems.isNotEmpty) {
+        await _request(_transportId!, _media, {'type': 'QUEUE_REMOVE', 'mediaSessionId': session, 'itemIds': _nextItems});
+        _nextItems = [];
+      }
+      if (media == null) return true;
+      final before = (await _itemIds()).toSet();
+      final answer = await _request(_transportId!, _media, {
+        'type': 'QUEUE_INSERT',
+        'mediaSessionId': session,
+        'items': [
+          {'media': _mediaInfo(media), 'autoplay': true, 'preloadTime': 20},
+        ],
+      });
+      if (answer['type'] == 'INVALID_REQUEST' || answer['type'] == 'ERROR') return false;
+      _nextItems = [for (final id in await _itemIds()) if (!before.contains(id)) id];
+      for (final id in _nextItems) {
+        _itemUrls[id] = media.url;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<int>> _itemIds() async {
+    final answer = await _request(_transportId!, _media, {'type': 'QUEUE_GET_ITEM_IDS', 'mediaSessionId': _mediaSessionId});
+    return [for (final id in (answer['itemIds'] as List?) ?? const []) (id as num).toInt()];
+  }
+
+  @override
+  Future<double?> getVolume() async {
+    try {
+      final answer = await _request('receiver-0', _receiver, {'type': 'GET_STATUS'});
+      return (((answer['status'] as Map?)?['volume'] as Map?)?['level'] as num?)?.toDouble() ?? _volume;
+    } catch (_) {
+      return _volume;
     }
   }
 
@@ -297,7 +359,13 @@ class ChromecastSession implements CastSession {
     if (s == null) return CastStatus(playback: CastPlayback.idle, volume: _volume);
     final state = s['playerState'] as String?;
     final duration = ((s['media'] as Map?)?['duration'] as num?)?.toDouble();
+    final item = (s['currentItemId'] as num?)?.toInt();
+    final url = (item == null ? null : _itemUrls[item]) ?? (s['media'] as Map?)?['contentId'] as String?;
+    if (item != null && url != null) _itemUrls[item] = url;
+    // The queued song is playing now: no longer "next" (never removed).
+    if (item != null && _nextItems.contains(item)) _nextItems = [for (final id in _nextItems) if (id != item) id];
     return CastStatus(
+      url: url,
       playback: switch (state) {
         'PLAYING' => CastPlayback.playing,
         'PAUSED' => CastPlayback.paused,

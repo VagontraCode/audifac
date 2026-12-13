@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/crossfade.dart';
+import 'loudness_providers.dart';
 import 'player_providers.dart';
+import 'user_data_providers.dart';
 
 enum SleepMode { off, minutes, endOfTrack, endOfQueue }
 
@@ -130,8 +133,15 @@ class SleepTimerNotifier extends Notifier<SleepTimerState> {
           state = SleepTimerState(mode: state.mode);
           return;
         }
-        final remaining = duration - handler.position;
+        // With a crossfade the next song comes in before this one ends: the
+        // fade and the stop come first, so the song doesn't cut off mid-fade.
+        final lead = _crossfadeLead();
+        final remaining = duration - handler.position - lead;
         state = SleepTimerState(mode: state.mode, remaining: remaining);
+        if (lead > Duration.zero && remaining <= const Duration(milliseconds: 300) && ref.read(isPlayingProvider)) {
+          _stopBeforeCrossfade();
+          return;
+        }
         // Repeat-one never changes track; the queue's last song just stops.
         if ((repeatOne || !ref.read(isPlayingProvider)) && remaining <= const Duration(milliseconds: 300)) {
           _finish();
@@ -142,4 +152,32 @@ class SleepTimerNotifier extends Notifier<SleepTimerState> {
   }
 
   bool _lastWasArmed = false;
+
+  /// How long before its end the current song starts blending into the next
+  /// (zero when it won't: crossfade off, last song, same album…).
+  Duration _crossfadeLead() {
+    final seconds = ref.read(settingsProvider).crossfadeSeconds;
+    final repeat = ref.read(playbackStateProvider).value?.repeatMode;
+    // Casting: the TV plays songs one after the other, no crossfade.
+    if (seconds <= 0 || repeat == AudioServiceRepeatMode.one || ref.read(audioHandlerProvider).isRemote) return Duration.zero;
+    final queue = ref.read(playQueueProvider);
+    final i = queue.current;
+    if (i >= queue.songs.length) return Duration.zero;
+    final next = i + 1 < queue.songs.length ? i + 1 : (repeat == AudioServiceRepeatMode.all ? 0 : -1);
+    if (next < 0) return Duration.zero;
+    final blends = crossfadesInto(queue.songs[i], queue.songs[next], seconds: seconds, albums: ref.read(crossfadeAlbumsProvider));
+    return blends ? Duration(seconds: seconds) : Duration.zero;
+  }
+
+  /// Faded out just before the crossfade: pause, then wait at the start of
+  /// the next song (as without a crossfade).
+  Future<void> _stopBeforeCrossfade() async {
+    final handler = ref.read(audioHandlerProvider);
+    _ticker?.cancel();
+    _ticker = null;
+    state = const SleepTimerState();
+    await handler.pause();
+    await handler.skipToNext();
+    _restoreVolume();
+  }
 }

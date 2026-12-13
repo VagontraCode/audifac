@@ -5,6 +5,7 @@ import 'package:audifac/cast/cast_server.dart';
 import 'package:audifac/cast/cast_target.dart';
 import 'package:audifac/cast/chromecast.dart';
 import 'package:audifac/cast/dlna.dart';
+import 'package:audifac/providers/cast_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -70,6 +71,15 @@ void main() {
     expect(CastFrame.decode(Uint8List.sublistView(big.encode(), 4))!.payload.length, 1000);
   });
 
+  test('a renderer reporting a file with other escaping or host still matches it', () {
+    const ours = 'http://192.168.1.5:40123/a/Zk3x9.flac';
+    expect(sameCastFile(ours, ours), isTrue);
+    expect(sameCastFile('http://phone.local:40123/a/Zk3x9.flac', ours), isTrue);
+    expect(sameCastFile('http://192.168.1.5:40123/a/%5Ak3x9.flac', ours), isTrue);
+    expect(sameCastFile('http://192.168.1.5:40123/a/other.flac', ours), isFalse);
+    expect(sameCastFile(null, ours), isFalse);
+  });
+
   group('DLNA', () {
     test('end to end: load → the renderer fetches the file, plays, pauses, reports', () async {
       final (renderer, actions, fetched) = await _fakeRenderer();
@@ -95,6 +105,40 @@ void main() {
         await session.close();
         await server.stop();
         await renderer.close(force: true);
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('the next song is queued on the renderer; the playing file and the volume are reported', () async {
+      final (renderer, actions, _) = await _fakeRenderer();
+      final (refusing, _, _) = await _fakeRenderer(refuseNext: true);
+      final dir = await Directory.systemTemp.createTemp('cast');
+      final a = File('${dir.path}/a.flac')..writeAsBytesSync(List.filled(100, 1));
+      final b = File('${dir.path}/b.flac')..writeAsBytesSync(List.filled(100, 2));
+      final server = CastServer()..host = '127.0.0.1';
+      await server.start();
+      DlnaSession sessionOn(HttpServer r) {
+        final base = Uri.parse('http://127.0.0.1:${r.port}/');
+        return DlnaSession(DlnaTarget(id: 'x', name: 'TV', avTransport: base.resolve('avt'), renderingControl: base.resolve('rc')));
+      }
+
+      final session = sessionOn(renderer);
+      final old = sessionOn(refusing);
+      try {
+        final urlA = server.share(a.path, 'audio/flac');
+        await session.load(CastMedia(url: urlA, mime: 'audio/flac', title: 'A'));
+        expect(await session.preloadNext(CastMedia(url: server.share(b.path, 'audio/flac'), mime: 'audio/flac', title: 'B')), isTrue);
+        expect(actions, contains('SetNextAVTransportURI'));
+        expect((await session.status()).url, urlA);
+        expect(await session.getVolume(), 0.4);
+        // A renderer without gapless hand-over: the controller loads each song.
+        expect(await old.preloadNext(CastMedia(url: urlA, mime: 'audio/flac', title: 'A')), isFalse);
+      } finally {
+        await session.close();
+        await old.close();
+        await server.stop();
+        await renderer.close(force: true);
+        await refusing.close(force: true);
         await dir.delete(recursive: true);
       }
     });
@@ -142,10 +186,11 @@ void main() {
 
 /// A minimal DLNA renderer: records SOAP actions, fetches the media it's
 /// given (like a TV would), reports PLAYING once it has it.
-Future<(HttpServer, List<String>, Future<int> Function())> _fakeRenderer() async {
+Future<(HttpServer, List<String>, Future<int> Function())> _fakeRenderer({bool refuseNext = false}) async {
   final actions = <String>[];
   var fetched = 0;
   var state = 'STOPPED';
+  var current = '';
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
     final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
@@ -153,9 +198,17 @@ Future<(HttpServer, List<String>, Future<int> Function())> _fakeRenderer() async
     final action = (req.headers.value('SOAPACTION') ?? '').split('#').last.replaceAll('"', '');
     actions.add(action);
     var reply = '';
+    if (action == 'SetNextAVTransportURI' && refuseNext) {
+      req.response.statusCode = 500;
+      await req.response.close();
+      return;
+    }
     switch (action) {
+      case 'GetVolume':
+        reply = '<CurrentVolume>40</CurrentVolume>';
       case 'SetAVTransportURI':
         final url = Dlna.unescape(RegExp(r'<CurrentURI>(.*?)</CurrentURI>').firstMatch(text)!.group(1)!);
+        current = url;
         final client = HttpClient();
         final res = await (await client.getUrl(Uri.parse(url))).close();
         fetched = (await res.fold<List<int>>([], (a, b) => a..addAll(b))).length;
@@ -167,7 +220,7 @@ Future<(HttpServer, List<String>, Future<int> Function())> _fakeRenderer() async
       case 'GetTransportInfo':
         reply = '<CurrentTransportState>$state</CurrentTransportState>';
       case 'GetPositionInfo':
-        reply = '<RelTime>0:00:07</RelTime><TrackDuration>0:03:00</TrackDuration>';
+        reply = '<RelTime>0:00:07</RelTime><TrackDuration>0:03:00</TrackDuration><TrackURI>${Dlna.escape(current)}</TrackURI>';
     }
     req.response
       ..headers.contentType = ContentType('text', 'xml')
