@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/format.dart';
 import '../core/theme/app_colors.dart';
 import '../models/ab_loop.dart';
+import '../models/song.dart';
 import '../providers/player_providers.dart';
 import '../providers/waveform_provider.dart';
 import 'waveform_painter.dart';
@@ -31,12 +34,9 @@ class _SeekBarState extends ConsumerState<SeekBar> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final color = widget.color ?? palette.ink;
-    final position = ref.watch(positionProvider).value ?? Duration.zero;
     final total = widget.duration ?? Duration.zero;
     final max = total.inMilliseconds.toDouble();
     final dragging = _dragValue != null;
-    final value = (_dragValue ?? position.inMilliseconds.toDouble()).clamp(0.0, max);
-    final shown = Duration(milliseconds: value.round());
     final style = Theme.of(context).textTheme.bodySmall?.copyWith(
       color: dragging ? color : palette.inkMuted,
       fontWeight: dragging ? FontWeight.w700 : FontWeight.w400,
@@ -48,6 +48,34 @@ class _SeekBarState extends ConsumerState<SeekBar> {
     final levels = song == null ? null : ref.watch(waveformProvider(song)).value;
     final loop = ref.watch(abLoopProvider).value ?? AbLoop.off;
     final rest = palette.ink.withValues(alpha: levels == null ? 0.12 : 0.22);
+
+    // Only the part that shows the position rebuilds as it moves, and only
+    // when something visible changes: the second shown, or the bar by about
+    // a pixel. (A 10-hour audiobook moves the bar once every 45 s.)
+    final step = seekBarStepMs(total);
+    return Consumer(
+      builder: (context, ref, _) {
+        final tick = ref.watch(positionProvider.select((p) => (p.value ?? Duration.zero).inMilliseconds ~/ step));
+        final value = (_dragValue ?? (tick * step).toDouble()).clamp(0.0, max);
+        return _build(color, palette, total, max, value, style, song, levels, loop, rest);
+      },
+    );
+  }
+
+  Widget _build(
+    Color color,
+    AppPalette palette,
+    Duration total,
+    double max,
+    double value,
+    TextStyle? style,
+    Song? song,
+    Uint8List? levels,
+    AbLoop loop,
+    Color rest,
+  ) {
+    final dragging = _dragValue != null;
+    final shown = Duration(milliseconds: value.round());
     final progress = max <= 0 ? 0.0 : value / max;
 
     final slider = TweenAnimationBuilder<double>(
@@ -121,6 +149,19 @@ class _SeekBarState extends ConsumerState<SeekBar> {
       ],
     );
   }
+}
+
+/// How finely the seek bar follows the position: the largest step that moves
+/// the bar by at most ~2.5 pixels (1/800 of the song each) and divides a
+/// second, so the elapsed time still changes exactly on each second. Every
+/// step redraws the screen (~15 ms on a modest phone): a 3-minute song moves
+/// twice a second, not five times.
+int seekBarStepMs(Duration total) {
+  final pixels = total.inMilliseconds / 800 * 2.5;
+  for (final s in const [1000, 500, 250, 200]) {
+    if (s <= pixels) return s;
+  }
+  return 100;
 }
 
 /// The A–B section: a light band from A to B, with a tick at each mark

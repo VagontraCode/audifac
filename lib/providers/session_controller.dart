@@ -97,7 +97,9 @@ final sessionControllerProvider = Provider<void>((ref) {
     }
   }, fireImmediately: true);
 
-  // 2. Save on queue / track / mode changes, and every few seconds while playing.
+  // 2. Save on queue / track / mode changes (pause included), and every 15 s
+  //    while playing: each save writes the whole queue, and a pause or a new
+  //    song saves at once anyway.
   final subscriptions = [
     handler.queue.listen((_) => scheduleSave()),
     handler.mediaItem.listen((_) => scheduleSave()),
@@ -108,7 +110,7 @@ final sessionControllerProvider = Provider<void>((ref) {
       scheduleSave();
       positionTicker?.cancel();
       if (s.$1) {
-        positionTicker = Timer.periodic(const Duration(seconds: 5), (_) => save());
+        positionTicker = Timer.periodic(const Duration(seconds: 15), (_) => save());
       }
     }),
   ];

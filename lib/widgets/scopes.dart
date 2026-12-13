@@ -83,12 +83,11 @@ class SpectrogramBuffer {
 }
 
 class SpectrogramPainter extends CustomPainter {
-  SpectrogramPainter(this.buffer, {required this.background}) : _column = buffer.column, _image = buffer.image;
+  /// Pass [repaint] to redraw when a new image is decoded.
+  SpectrogramPainter(this.buffer, {required this.background, super.repaint});
 
   final SpectrogramBuffer buffer;
   final Color background;
-  final int _column;
-  final ui.Image? _image;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -96,12 +95,12 @@ class SpectrogramPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(rrect);
     canvas.drawRect(Offset.zero & size, Paint()..color = background);
-    final img = _image;
+    final img = buffer.image;
     if (img != null) {
       // Oldest columns ([column, width)) first, then [0, column).
       final w = img.width.toDouble();
       final h = img.height.toDouble();
-      final split = _column.toDouble();
+      final split = buffer.column.toDouble();
       final paint = Paint()..filterQuality = FilterQuality.low;
       final leftWidth = (w - split) / w * size.width;
       canvas.drawImageRect(img, Rect.fromLTWH(split, 0, w - split, h), Rect.fromLTWH(0, 0, leftWidth, size.height), paint);
@@ -113,13 +112,14 @@ class SpectrogramPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(SpectrogramPainter old) => old._image != _image || old._column != _column;
+  bool shouldRepaint(SpectrogramPainter old) => old.buffer != buffer || old.background != background;
 }
 
 /// Stereo image: each (L, R) pair as a dot, rotated 45° so mono stands
 /// upright (M = L + R up, S = R − L across); the last few frames fade out.
 class GoniometerPainter extends CustomPainter {
-  GoniometerPainter({required this.frames, required this.color, required this.grid});
+  /// [frames] is read when painting; pass [repaint] to redraw on new frames.
+  GoniometerPainter({required this.frames, required this.color, required this.grid, super.repaint});
 
   /// Newest last.
   final List<Float32List> frames;
@@ -165,7 +165,8 @@ class GoniometerPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(GoniometerPainter old) => true;
+  bool shouldRepaint(GoniometerPainter old) =>
+      old.frames != frames || old.color != color || old.grid != grid;
 }
 
 /// −1 … +1 bar with a marker: green near mono, amber when wide, red when out

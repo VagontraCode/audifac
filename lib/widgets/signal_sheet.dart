@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/format.dart';
@@ -34,13 +33,24 @@ class SignalSheet extends ConsumerStatefulWidget {
   ConsumerState<SignalSheet> createState() => _SignalSheetState();
 }
 
-class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProviderStateMixin {
+class _SignalSheetState extends ConsumerState<SignalSheet> {
   static const floor = -72.0;
 
   StreamSubscription<VisualizerFrame>? _sub;
   Timer? _pathTimer;
-  late final Ticker _ticker;
+  // A 30 Hz timer, not a Ticker: a Ticker asks for a frame on every vsync
+  // (60 / s), and each one is drawn even when nothing changed. The analyser
+  // sends 30 frames a second; drawing more would draw the same twice.
+  Timer? _ticker;
+  final _clock = Stopwatch()..start();
+  late final AppLifecycleListener _lifecycle;
   Map<String, dynamic>? _path;
+  String? _pathText;
+
+  // Only the meters and pictures repaint on each frame, not the whole sheet,
+  // and only while something on them moves.
+  final _live = _Repaint();
+  var _fresh = false; // a frame arrived since the last tick
 
   // Displayed values: rise instantly, fall at a steady rate (like a real meter).
   final _bands = List<double>.filled(32, floor);
@@ -48,8 +58,8 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
   final _peakHold = List<int>.filled(32, 0);
   var _target = List<double>.filled(32, floor);
   var _levels = [floor, floor, floor, floor]; // peakL, peakR, rmsL, rmsR
-  var _shownLevels = [floor, floor, floor, floor];
-  Duration _last = Duration.zero;
+  final _shownLevels = [floor, floor, floor, floor];
+  var _last = Duration.zero;
 
   // Remembered while the app runs.
   static var _visual = _Visual.spectrum;
@@ -61,57 +71,103 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
   @override
   void initState() {
     super.initState();
-    final channel = ref.read(dspChannelProvider);
-    _sub = channel.visualizer.listen((f) {
+    _start();
+    // Left open in the background, the sheet stops: no FFTs, no frames.
+    _lifecycle = AppLifecycleListener(onHide: _stop, onShow: _start);
+  }
+
+  void _start() {
+    if (_sub != null) return;
+    _sub = ref.read(dspChannelProvider).visualizer.listen((f) {
       _target = f.bands;
       _levels = [f.peakL, f.peakR, f.rmsL, f.rmsR];
       _targetCorrelation = f.correlation;
       _trail.add(f.scope);
       // (Decoding a column image costs: only while it's shown.)
-      if (_visual == _Visual.spectrogram) _spectro.add(f.fine, () {});
+      if (_visual == _Visual.spectrogram) _spectro.add(f.fine, _live.ping);
+      _fresh = true;
+      _wake();
     });
     _loadPath();
     _pathTimer = Timer.periodic(const Duration(seconds: 1), (_) => _loadPath());
-    _ticker = createTicker(_tick)..start();
+    _wake();
+  }
+
+  void _stop() {
+    _sub?.cancel();
+    _sub = null;
+    _pathTimer?.cancel();
+    _pathTimer = null;
+    _ticker?.cancel();
+    _ticker = null;
+  }
+
+  void _wake() {
+    if (_ticker != null) return;
+    _last = _clock.elapsed - const Duration(milliseconds: 33);
+    _ticker = Timer.periodic(const Duration(milliseconds: 33), (_) => _tick(_clock.elapsed));
   }
 
   Future<void> _loadPath() async {
     final p = await ref.read(dspChannelProvider).signalPath();
-    if (mounted) setState(() => _path = p);
+    // Rebuild the steps only when something in the path changed.
+    final text = p.toString();
+    if (!mounted || text == _pathText) return;
+    setState(() {
+      _path = p;
+      _pathText = text;
+    });
   }
 
   void _tick(Duration now) {
+    if (!mounted) return;
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     final fall = 40 * dt; // dB per frame
-    _correlation += (_targetCorrelation - _correlation) * math.min(1, dt * 8);
+    var moved = false;
+    void set(List<double> list, int i, double v) {
+      if ((list[i] - v).abs() > 0.01) moved = true;
+      list[i] = v;
+    }
+
+    final correlation = _correlation + (_targetCorrelation - _correlation) * math.min(1, dt * 8);
+    if ((correlation - _correlation).abs() > 0.001) moved = true;
+    _correlation = correlation;
     for (var i = 0; i < _bands.length && i < _target.length; i++) {
       final t = math.max(floor, _target[i]);
-      _bands[i] = t > _bands[i] ? t : math.max(t, _bands[i] - fall);
+      set(_bands, i, t > _bands[i] ? t : math.max(t, _bands[i] - fall));
       if (_bands[i] >= _peaks[i]) {
-        _peaks[i] = _bands[i];
-        _peakHold[i] = 40; // frames
+        set(_peaks, i, _bands[i]);
+        _peakHold[i] = 20; // frames at 30 / s: held ~0.7 s
       } else if (_peakHold[i] > 0) {
         _peakHold[i]--;
+        moved = true; // still holding: it will fall later
       } else {
-        _peaks[i] = math.max(_bands[i], _peaks[i] - fall * 0.5);
+        set(_peaks, i, math.max(_bands[i], _peaks[i] - fall * 0.5));
       }
     }
-    _shownLevels = [
-      for (var i = 0; i < 4; i++)
-        math.max(floor, _levels[i]) > _shownLevels[i]
-            ? math.max(floor, _levels[i])
-            : math.max(math.max(floor, _levels[i]), _shownLevels[i] - fall * 0.6),
-    ];
-    if (mounted) setState(() {});
+    for (var i = 0; i < 4; i++) {
+      final l = math.max(floor, _levels[i]);
+      set(_shownLevels, i, l > _shownLevels[i] ? l : math.max(l, _shownLevels[i] - fall * 0.6));
+    }
+    if (moved || _fresh) {
+      _fresh = false;
+      _live.ping();
+    } else {
+      // Everything has settled (paused, or silence): sleep until a frame changes it.
+      _ticker?.cancel();
+      _ticker = null;
+    }
   }
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _lifecycle.dispose();
+    _ticker?.cancel();
     _spectro.dispose();
     _sub?.cancel();
     _pathTimer?.cancel();
+    _live.dispose();
     super.dispose();
   }
 
@@ -164,7 +220,12 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
                     SizedBox.square(
                       dimension: 170,
                       child: CustomPaint(
-                        painter: GoniometerPainter(frames: _trail.frames, color: palette.ink, grid: palette.line),
+                        painter: GoniometerPainter(
+                          frames: _trail.frames,
+                          color: palette.ink,
+                          grid: palette.line,
+                          repaint: _live,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 20),
@@ -176,10 +237,13 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
                           const SizedBox(height: 8),
                           DefaultTextStyle.merge(
                             style: muted,
-                            child: CorrelationMeter(
-                              value: _correlation,
-                              track: palette.line,
-                              label: _correlation.toStringAsFixed(2),
+                            child: ListenableBuilder(
+                              listenable: _live,
+                              builder: (_, _) => CorrelationMeter(
+                                value: _correlation,
+                                track: palette.line,
+                                label: _correlation.toStringAsFixed(2),
+                              ),
                             ),
                           ),
                           const SizedBox(height: 10),
@@ -195,7 +259,7 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
                   width: double.infinity,
                   child: CustomPaint(
                     painter: _visual == _Visual.spectrogram
-                        ? SpectrogramPainter(_spectro, background: Colors.black)
+                        ? SpectrogramPainter(_spectro, background: Colors.black, repaint: _live)
                         : _SpectrumPainter(
                             bands: _bands,
                             peaks: _peaks,
@@ -203,6 +267,7 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
                             color: palette.ink,
                             peakColor: palette.hiRes,
                             grid: palette.line,
+                            repaint: _live,
                           ),
                   ),
                 ),
@@ -218,9 +283,16 @@ class _SignalSheetState extends ConsumerState<SignalSheet> with SingleTickerProv
                   ),
               ],
               const SizedBox(height: 18),
-              _Meter(label: 'L', peak: _shownLevels[0], rms: _shownLevels[2], floor: floor),
-              const SizedBox(height: 8),
-              _Meter(label: 'R', peak: _shownLevels[1], rms: _shownLevels[3], floor: floor),
+              ListenableBuilder(
+                listenable: _live,
+                builder: (_, _) => Column(
+                  children: [
+                    _Meter(label: 'L', peak: _shownLevels[0], rms: _shownLevels[2], floor: floor),
+                    const SizedBox(height: 8),
+                    _Meter(label: 'R', peak: _shownLevels[1], rms: _shownLevels[3], floor: floor),
+                  ],
+                ),
+              ),
               const SizedBox(height: 4),
               Text(context.l10n.meterLegend, style: muted),
               const SizedBox(height: 22),
@@ -476,26 +548,14 @@ class _Meter extends StatelessWidget {
         Expanded(
           child: SizedBox(
             height: 10,
-            child: LayoutBuilder(
-              builder: (context, c) => Stack(
-                children: [
-                  Container(
-                    decoration: BoxDecoration(color: palette.line, borderRadius: BorderRadius.circular(5)),
-                  ),
-                  Container(
-                    width: c.maxWidth * frac(rms),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(5),
-                      gradient: LinearGradient(colors: [palette.lossless, palette.hiRes, const Color(0xFFD70015)]),
-                    ),
-                  ),
-                  Positioned(
-                    left: (c.maxWidth * frac(peak) - 2).clamp(0, c.maxWidth - 2),
-                    top: 0,
-                    bottom: 0,
-                    child: Container(width: 2, color: peak > -0.5 ? const Color(0xFFD70015) : palette.ink),
-                  ),
-                ],
+            // One painter, not a tree of boxes: it changes 30 times a second.
+            child: CustomPaint(
+              painter: _MeterPainter(
+                rms: frac(rms),
+                peak: frac(peak),
+                track: palette.line,
+                colors: [palette.lossless, palette.hiRes, const Color(0xFFD70015)],
+                peakColor: peak > -0.5 ? const Color(0xFFD70015) : palette.ink,
               ),
             ),
           ),
@@ -513,6 +573,42 @@ class _Meter extends StatelessWidget {
   }
 }
 
+/// A level bar: the track, RMS filled with a green → red gradient, and a
+/// 2 px peak line. [rms] and [peak] are 0…1 of the width.
+class _MeterPainter extends CustomPainter {
+  _MeterPainter({required this.rms, required this.peak, required this.track, required this.colors, required this.peakColor});
+
+  final double rms;
+  final double peak;
+  final Color track;
+  final List<Color> colors;
+  final Color peakColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const radius = Radius.circular(5);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, radius), Paint()..color = track);
+    final filled = Rect.fromLTWH(0, 0, size.width * rms, size.height);
+    if (filled.width > 0) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(filled, radius),
+        Paint()..shader = LinearGradient(colors: colors).createShader(filled),
+      );
+    }
+    final double x = (size.width * peak - 2).clamp(0.0, math.max(0.0, size.width - 2));
+    canvas.drawRect(Rect.fromLTWH(x, 0, 2, size.height), Paint()..color = peakColor);
+  }
+
+  @override
+  bool shouldRepaint(_MeterPainter old) =>
+      old.rms != rms || old.peak != peak || old.track != track || old.peakColor != peakColor;
+}
+
+/// Tells the meters and pictures that a new frame is ready.
+class _Repaint extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
+
 class _SpectrumPainter extends CustomPainter {
   _SpectrumPainter({
     required this.bands,
@@ -521,6 +617,7 @@ class _SpectrumPainter extends CustomPainter {
     required this.color,
     required this.peakColor,
     required this.grid,
+    super.repaint,
   });
 
   final List<double> bands;
@@ -554,7 +651,9 @@ class _SpectrumPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SpectrumPainter old) => true;
+  // The lists are updated in place; new frames repaint through [repaint].
+  bool shouldRepaint(_SpectrumPainter old) =>
+      old.bands != bands || old.color != color || old.peakColor != peakColor || old.grid != grid;
 }
 
 enum _Visual { spectrum, spectrogram, stereo }

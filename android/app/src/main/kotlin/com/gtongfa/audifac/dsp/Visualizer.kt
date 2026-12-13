@@ -39,7 +39,10 @@ object Visualizer {
 
     private val lock = Any()
 
+    private var lastEnd = -1L // window end of the last snapshot
+
     fun reset() = synchronized(lock) {
+        lastEnd = -1L
         written = 0
         left.fill(0f)
         right.fill(0f)
@@ -95,6 +98,9 @@ object Visualizer {
             val lagFrames = ((writtenEndPts - playheadUs).coerceIn(0, 1_000_000) * sr / 1_000_000L)
             val end = written - lagFrames
             if (end < FFT_SIZE || written - end > RING - FFT_SIZE) return null
+            // Paused: the same window again. Nothing new to show, no FFT.
+            if (end == lastEnd) return null
+            lastEnd = end
             var idx = ((end - FFT_SIZE) % RING).toInt()
             for (i in 0 until FFT_SIZE) {
                 l[i] = left[idx].toDouble()

@@ -18,6 +18,18 @@ class CastStatus {
   /// The file the device is playing, when it says (tells when it has moved
   /// on to the song queued with [CastSession.preloadNext]).
   final String? url;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CastStatus &&
+      other.playback == playback &&
+      other.position == position &&
+      other.duration == duration &&
+      other.volume == volume &&
+      other.url == url;
+
+  @override
+  int get hashCode => Object.hash(playback, position, duration, volume, url);
 }
 
 /// A song as sent to a renderer.

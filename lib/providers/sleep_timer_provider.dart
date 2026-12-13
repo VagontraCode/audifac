@@ -22,7 +22,26 @@ class SleepTimerState {
   final Duration? remaining;
 
   bool get active => mode != SleepMode.off;
+
+  // Equal to the second: the time left is never shown finer, so the timer's
+  // own ticks don't rebuild anything until the shown second changes.
+  @override
+  bool operator ==(Object other) =>
+      other is SleepTimerState &&
+      other.mode == mode &&
+      other.endsAt == endsAt &&
+      other.remaining?.inSeconds == remaining?.inSeconds;
+
+  @override
+  int get hashCode => Object.hash(mode, endsAt, remaining?.inSeconds);
 }
+
+/// How often the sleep timer looks: once a second, and four times a second
+/// close to the end (the fade, the stop), where 0.3 s matters.
+Duration sleepTickInterval(Duration? remaining, Duration fade) =>
+    remaining != null && remaining <= fade + const Duration(seconds: 2)
+        ? const Duration(milliseconds: 250)
+        : const Duration(seconds: 1);
 
 /// Volume for [remaining] time left in a [fade]: 1 → 0 on a squared curve
 /// (sounds even, unlike a linear ramp that seems to drop at the very end).
@@ -60,7 +79,7 @@ class SleepTimerNotifier extends Notifier<SleepTimerState> {
     final ends = state.endsAt;
     if (state.mode != SleepMode.minutes || ends == null) return;
     state = SleepTimerState(mode: SleepMode.minutes, endsAt: ends.add(by), remaining: state.remaining);
-    _tick();
+    _loop();
   }
 
   void cancel() {
@@ -76,8 +95,17 @@ class SleepTimerNotifier extends Notifier<SleepTimerState> {
     _lastWasArmed = false;
     state = next;
     _restoreVolume();
-    _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+    _loop();
+  }
+
+  /// Ticks, then waits as long as the time left allows.
+  void _loop() {
+    _ticker?.cancel();
+    _ticker = null;
     _tick();
+    if (!state.active) return;
+    final fade = state.mode == SleepMode.minutes ? minutesFade : trackFade;
+    _ticker = Timer(sleepTickInterval(state.remaining, fade), _loop);
   }
 
   void _restoreVolume() {

@@ -57,7 +57,20 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   final _errors = StreamController<String>.broadcast();
   var _shuffleOrder = QueueShuffleOrder();
 
-  Stream<Duration> get positionStream => _player.positionStream;
+  /// The phone player's position, or the TV's while casting (as often as its
+  /// controller polls it). Only runs while someone listens.
+  Stream<Duration> get positionStream => Stream.multi((out) {
+        final phone = _player.positionStream.listen((p) {
+          if (_remote == null) out.add(p);
+        });
+        final remote = _remotePositions.stream.listen(out.add);
+        out.onCancel = () {
+          phone.cancel();
+          remote.cancel();
+        };
+      });
+  final _remotePositions = StreamController<Duration>.broadcast();
+
   /// Where playback is: on the TV while casting.
   Duration get position => _remote?.position ?? _player.position;
 
@@ -71,12 +84,16 @@ class AudifacAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandle
   /// Hands playback to [remote] (null: back to the phone). Pause the phone first.
   void attachRemote(RemotePlayback? remote) {
     _remote = remote;
+    _remotePositions.add(position);
     _broadcastState();
   }
 
   /// The remote's state changed (its controller polls it).
   void remoteChanged() {
-    if (_remote != null) _broadcastState();
+    final remote = _remote;
+    if (remote == null) return;
+    _remotePositions.add(remote.position);
+    _broadcastState();
   }
 
   /// Current item's length, when known.

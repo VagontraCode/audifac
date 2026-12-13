@@ -2,6 +2,7 @@ package com.gtongfa.audifac.dsp
 
 import android.content.Context
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
@@ -40,35 +41,51 @@ class DspChannel(private val context: Context) : MethodChannel.MethodCallHandler
         channel = MethodChannel(messenger, "audifac/dsp")
         channel.setMethodCallHandler(this)
         EventChannel(messenger, "audifac/visualizer").setStreamHandler(object : EventChannel.StreamHandler {
+            // The FFTs (2 × 2048 points, 30 times a second) run on their own
+            // thread, not on the main thread that also draws the app; only
+            // the finished frame is handed to the main thread for Flutter.
+            private var thread: HandlerThread? = null
+            private var worker: Handler? = null
             private val tick = object : Runnable {
                 override fun run() {
-                    val sink = events ?: return
+                    if (events == null) return
                     Visualizer.snapshot()?.let { s ->
-                        sink.success(
-                            mapOf(
-                                "bands" to s.bands.map { it.toDouble() },
-                                "peakL" to s.peakL.toDouble(), "peakR" to s.peakR.toDouble(),
-                                "rmsL" to s.rmsL.toDouble(), "rmsR" to s.rmsR.toDouble(),
-                                "fine" to s.fine, "scope" to s.scope, "correlation" to s.correlation.toDouble(),
-                            ),
+                        val frame = mapOf(
+                            "bands" to s.bands.map { it.toDouble() },
+                            "peakL" to s.peakL.toDouble(), "peakR" to s.peakR.toDouble(),
+                            "rmsL" to s.rmsL.toDouble(), "rmsR" to s.rmsR.toDouble(),
+                            "fine" to s.fine, "scope" to s.scope, "correlation" to s.correlation.toDouble(),
                         )
+                        mainHandler.post { events?.success(frame) }
                     }
-                    mainHandler.postDelayed(this, 33)
+                    worker?.postDelayed(this, 33)
                 }
             }
-            private var events: EventChannel.EventSink? = null
+            @Volatile private var events: EventChannel.EventSink? = null
+
+            // Starting and stopping also happen on the worker, in order, so a
+            // quick close-and-reopen never leaves two ticks running.
+            private fun onWorker(block: () -> Unit) {
+                val t = thread ?: HandlerThread("AudifacVisualizer").also { it.start(); thread = it }
+                (worker ?: Handler(t.looper).also { worker = it }).post(block)
+            }
 
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
                 events = sink
-                Visualizer.enabled = true
-                mainHandler.post(tick)
+                onWorker {
+                    worker?.removeCallbacks(tick)
+                    Visualizer.enabled = true
+                    tick.run()
+                }
             }
 
             override fun onCancel(arguments: Any?) {
                 events = null
-                Visualizer.enabled = false
-                Visualizer.reset()
-                mainHandler.removeCallbacks(tick)
+                onWorker {
+                    worker?.removeCallbacks(tick)
+                    Visualizer.enabled = false
+                    Visualizer.reset()
+                }
             }
         })
         monitor.start()

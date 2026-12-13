@@ -174,7 +174,7 @@ class CastNotifier extends Notifier<CastState> implements RemotePlayback {
       _keepAwake = Timer.periodic(const Duration(minutes: 10), (_) => _castLock(true));
       await _startVolume();
       await _castCurrent(position);
-      _poll = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+      _schedule();
     } catch (e) {
       ref.read(audioHandlerProvider).attachRemote(null);
       _keepAwake?.cancel();
@@ -275,14 +275,36 @@ class CastNotifier extends Notifier<CastState> implements RemotePlayback {
     _preloaded = (media == null || index == null || song == null) ? null : (index: index, songId: song.id, url: media.url);
   }
 
+  /// Next look at the device: every second while it plays or loads, every
+  /// 3 s while it is paused or stopped (less Wi-Fi traffic, fewer wakeups).
+  void _schedule() {
+    _poll?.cancel();
+    if (_session == null) return;
+    final busy = switch (state.status.playback) {
+      CastPlayback.playing || CastPlayback.loading => true,
+      _ => false,
+    };
+    _poll = Timer(Duration(seconds: busy ? 1 : 3), _refresh);
+  }
+
+  /// Asks the device where it is. Every look ends by scheduling the next, so
+  /// a look after a tap (play, seek…) also brings the next one forward.
   Future<void> _refresh() async {
     final session = _session;
-    if (session == null || _refreshing || _advancing) return;
+    if (session == null) return;
+    if (_refreshing) return; // that one schedules the next
+    if (_advancing) {
+      _schedule();
+      return;
+    }
     _refreshing = true;
     try {
       final s = await session.status();
-      state = state.copyWith(status: s);
-      ref.read(audioHandlerProvider).remoteChanged();
+      // Nothing changed (paused): no rebuilds, no notification update.
+      if (s != state.status) {
+        state = state.copyWith(status: s);
+        ref.read(audioHandlerProvider).remoteChanged();
+      }
       _noticeUserVolume(s.volume);
       if (s.playback == CastPlayback.playing) {
         _sawPlaying = true;
@@ -312,6 +334,7 @@ class CastNotifier extends Notifier<CastState> implements RemotePlayback {
       // A missed poll is fine; the next one will tell.
     } finally {
       _refreshing = false;
+      _schedule();
     }
   }
 

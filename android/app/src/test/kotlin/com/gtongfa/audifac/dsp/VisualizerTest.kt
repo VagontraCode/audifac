@@ -45,6 +45,22 @@ class VisualizerTest {
         assertTrue(2.0.pow(11) == Visualizer.FFT_SIZE.toDouble())
     }
 
+    @Test
+    fun pausedGivesNoNewFrames() {
+        val rate = 48_000
+        Visualizer.enabled = true
+        Visualizer.reset()
+        val n = 8192
+        Visualizer.feed(FloatArray(n * 2) { 0.25f }, n, 2, rate, 0)
+        Visualizer.playheadUs = 100_000
+        assertTrue(Visualizer.snapshot() != null)
+        // Same playhead, nothing written: the same window, so no FFT and no frame.
+        assertTrue(Visualizer.snapshot() == null)
+        Visualizer.playheadUs = 120_000
+        assertTrue(Visualizer.snapshot() != null)
+        Visualizer.enabled = false
+    }
+
     private fun snapshotOf(left: (Int) -> Double, right: (Int) -> Double): Visualizer.Snapshot {
         val rate = 48_000
         Visualizer.enabled = true

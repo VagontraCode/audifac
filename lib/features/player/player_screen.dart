@@ -220,7 +220,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> with SingleTickerPr
                             Consumer(
                               builder: (context, ref, _) {
                                 final cast = ref.watch(castProvider);
-                                if (!cast.active) return SeekBar(duration: item.duration, color: accent);
+                                // Its own layer: the moving bar doesn't make the whole
+                                // screen (artwork, shadows) draw again on each tick.
+                                if (!cast.active) {
+                                  return RepaintBoundary(child: SeekBar(duration: item.duration, color: accent));
+                                }
                                 return ListTile(
                                   onTap: () => CastSheet.show(context),
                                   leading: HugeIcon(icon: HugeIcons.strokeRoundedCast, color: accent, size: 24),
