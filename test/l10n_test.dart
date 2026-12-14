@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:audifac/l10n/generated/app_localizations.dart';
+import 'package:audifac/l10n/l10n.dart';
 import 'package:audifac/l10n/labels.dart';
 import 'package:audifac/models/smart_playlist.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> _arb(String lang) =>
@@ -44,4 +44,30 @@ void main() {
       expect(of(fr[key] as String), of(en[key] as String), reason: key);
     }
   });
+
+  // material_ui widgets look up material_ui's MaterialLocalizations: with
+  // flutter_localizations' delegate they found none in French and the
+  // navigation bar was drawn as a grey error box.
+  for (final locale in AppLocalizations.supportedLocales) {
+    testWidgets('Material widgets build in ${locale.languageCode}', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        locale: locale,
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          appBar: AppBar(title: const Text('audifac')),
+          body: const DefaultTabController(
+            length: 2,
+            child: TabBar(tabs: [Tab(text: 'A'), Tab(text: 'B')]),
+          ),
+          bottomNavigationBar: NavigationBar(destinations: const [
+            NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
+            NavigationDestination(icon: Icon(Icons.search), label: 'Search'),
+          ]),
+        ),
+      ));
+      expect(tester.takeException(), isNull);
+      expect(find.byType(NavigationDestination), findsNWidgets(2));
+    });
+  }
 }

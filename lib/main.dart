@@ -52,7 +52,7 @@ class AudifacApp extends ConsumerWidget {
       themeMode: themeMode,
       locale: language.isEmpty ? null : Locale(language),
       supportedLocales: AppLocalizations.supportedLocales,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       builder: (context, child) {
         final dark = Theme.of(context).brightness == Brightness.dark;
         return AnnotatedRegion<SystemUiOverlayStyle>(

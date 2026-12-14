@@ -63,7 +63,7 @@ void main() {
       container: container,
       child: MaterialApp(
         theme: AppTheme.light(),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: embedded
             ? const Scaffold(body: Row(children: [Spacer(), SizedBox(width: 420, child: PlayerScreen(embedded: true))]))
