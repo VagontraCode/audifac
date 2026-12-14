@@ -1,0 +1,12 @@
+{
+  // packages/just_audio is a Flutter plugin built by the app's Gradle
+  // (android/), not a standalone project: importing it alone fails with
+  // "Plugin [id: 'com.android.library'] was not found".
+  "java.import.exclusions": [
+    "**/node_modules/**",
+    "**/.metadata/**",
+    "**/archetype-resources/**",
+    "**/META-INF/maven/**",
+    "**/packages/just_audio/**"
+  ]
+}

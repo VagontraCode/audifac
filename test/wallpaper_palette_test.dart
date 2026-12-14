@@ -1,6 +1,6 @@
 import 'package:audifac/core/theme/app_colors.dart';
 import 'package:audifac/models/app_settings.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 double contrast(Color a, Color b) {

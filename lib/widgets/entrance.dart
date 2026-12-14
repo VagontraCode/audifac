@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Marks the moment a screen appeared, so list items inside it can play a
 /// staggered entrance only on first display (not when scrolled back into view).
