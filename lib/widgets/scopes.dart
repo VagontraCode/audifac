@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Scrolling spectrogram: the newest column on the right, low frequencies at
 /// the bottom, loudness as colour (dark → purple → orange → pale yellow).

@@ -1,6 +1,6 @@
 import 'package:audifac/models/app_settings.dart';
 import 'package:audifac/models/saved_session.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

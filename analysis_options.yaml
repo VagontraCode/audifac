@@ -9,4 +9,7 @@ analyzer:
     - linux/**
     - legacy/**
     - packages/**
+    # Written by flutter gen-l10n, which still uses the deprecated
+    # Global*Localizations from flutter_localizations.
+    - lib/l10n/generated/**
 include: package:flutter_lints/flutter.yaml

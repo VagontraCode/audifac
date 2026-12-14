@@ -6,7 +6,7 @@ import 'package:audifac/l10n/l10n.dart';
 import 'package:audifac/providers/player_providers.dart';
 import 'package:audifac/providers/user_data_providers.dart';
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
