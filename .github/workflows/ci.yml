@@ -143,7 +143,7 @@ jobs:
       # android/app/src/main/cpp. Rebuilt only when the script changes.
       - name: FFmpeg cache
         id: ffmpeg-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: android/app/src/main/cpp/ffmpeg
           key: ffmpeg-${{ hashFiles('tools/ffmpeg/build.sh') }}
